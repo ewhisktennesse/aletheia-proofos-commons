@@ -19,6 +19,13 @@ If this file and `routes.ts` disagree,
   a request ID, never a stack trace.
 - The gate preview (`GET /api/actions/:actionId/gate-preview`) records
   nothing and authorizes nothing.
+- A release preflight (RFC-079) is the preview made durable: the same
+  snapshot and decision, recorded under the distinct type
+  `release_preflight` with the hash of the snapshot it evaluated. It
+  writes no gate evaluation, satisfies no approval, and is refused by
+  the evidence-package builder if ever offered as gate evidence. A
+  preflight whose snapshot no longer matches the action's state reads
+  back as expired, never as passing.
 - Roles: `admin`, `caseworker`, `reviewer`, `auditor`. The `admin` role
   cannot be combined with any other role and can never approve or
   review. Permissions are checked server-side on every route; the web
@@ -180,6 +187,8 @@ Note: `POST /api/matters/:matterId/recommendations/generate` is rate-limited per
 | POST | `/api/actions/:actionId/redaction-reviews` | `redaction.review` |
 | POST | `/api/actions/:actionId/approvals` | `actions.approve` |
 | POST | `/api/actions/:actionId/gate-preview` | `matters.read` — records nothing, authorizes nothing |
+| POST | `/api/actions/:actionId/preflights` | `matters.read` — records a release preflight (RFC-079): a rehearsal, never an authorization |
+| GET | `/api/actions/:actionId/preflights` | `matters.read` — the action's preflight records, each with its computed current/expired state |
 | POST | `/api/actions/:actionId/execute` | `actions.execute` — the protected execution route; requires a PERMIT gate evaluation or it does not run |
 | POST | `/api/actions/:actionId/schedule` | `jobs.schedule` |
 | POST | `/api/admin/actions/:actionId/execute` | `admin.execute` — administrative execution route; still requires the gate |

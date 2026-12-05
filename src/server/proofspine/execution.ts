@@ -37,7 +37,7 @@ export interface ExecuteResponse {
 }
 
 /** Resolve the production gate deps, or fail closed: there is no SQLite gate any more. */
-function requirePgGate(app: AppContext, pgDeps?: PgGateDeps): PgGateDeps {
+export function requirePgGate(app: AppContext, pgDeps?: PgGateDeps): PgGateDeps {
   const deps = pgDeps ?? app.pgGate;
   if (!deps) {
     throw new ServiceUnavailableError(

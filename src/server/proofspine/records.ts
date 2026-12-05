@@ -13,6 +13,36 @@ import type { Recipient } from "../domain/actions.js";
 
 export type EvaluationOrigin = "api" | "admin" | "scheduled-job" | "dispatcher";
 
+/** The one schema a gate evaluation envelope may carry. */
+export const GATE_EVALUATION_SCHEMA = "aletheia.release-gate-evaluation/v1" as const;
+
+/**
+ * RFC-079 type separation, enforced at the evidence-package boundary:
+ * an item offered in the evaluations set of a package MUST be a signed
+ * gate evaluation envelope. Anything else — above all a release
+ * preflight record (type "release_preflight"), which is a rehearsal and
+ * never gate evidence — is refused and the export fails closed. The
+ * check is on the payload's schema tag, the same tag the verifiers key
+ * on, so a preflight object cannot be dressed up as an evaluation by
+ * wrapping it in an envelope shape.
+ */
+export function assertGateEvaluationEnvelope(item: unknown, collection: string): void {
+  const payload =
+    typeof item === "object" && item !== null ? (item as { payload?: unknown }).payload : undefined;
+  const schema =
+    typeof payload === "object" && payload !== null ? (payload as { schema?: unknown }).schema : undefined;
+  if (schema !== GATE_EVALUATION_SCHEMA) {
+    const offered =
+      typeof payload === "object" && payload !== null && typeof (payload as { type?: unknown }).type === "string"
+        ? ` (type "${String((payload as { type: unknown }).type)}")`
+        : "";
+    throw new Error(
+      `Evidence export refused: an item in ${collection}${offered} is not a gate evaluation (schema ${String(schema)}). ` +
+        "Only signed release-gate evaluations are gate evidence; preflight records are rehearsals and never enter an evidence package.",
+    );
+  }
+}
+
 export interface ReleaseGateEvaluation {
   schema: "aletheia.release-gate-evaluation/v1";
   evaluationId: string;

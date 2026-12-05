@@ -3,7 +3,7 @@ import { execute, get, patch, post } from "../api";
 import { actionLabel, checkLabel, findingLabel, originLabel, reason, when } from "../messages";
 import { useLang } from "../i18n";
 import { Field, Hash, LoadError, Notice, Status, errorText, useAction, useLoad } from "../ui";
-import type { ActionDetail, Finding, GateCheck, GateResult, User } from "../types";
+import type { ActionDetail, Finding, GateCheck, GateResult, ReleasePreflight, User } from "../types";
 
 /** The document exactly as it would be released, with automated findings highlighted. */
 function DocumentView({ content, findings, selected, onToggle }: { content: string; findings: Finding[]; selected?: string[]; onToggle?: (fingerprint: string) => void }): React.JSX.Element {
@@ -77,6 +77,68 @@ function GateChecklist({ result }: { result: { decision: string; checks: GateChe
         </li>
       ))}
     </ol>
+  );
+}
+
+/**
+ * RFC-079: release preflights — recorded rehearsals of the gate. A
+ * preflight shows what would block this release right now; it
+ * authorizes nothing and changes nothing. A record whose evaluated
+ * snapshot no longer matches the action's state shows as expired.
+ */
+function PreflightPanel({ data }: { data: ActionDetail }): React.JSX.Element {
+  const { t } = useLang();
+  const { action } = data;
+  const list = useLoad(() => get<{ preflights: ReleasePreflight[] }>(`/api/actions/${action.id}/preflights`), [action.id]);
+  const run = useAction();
+  const mayRun = action.status === "draft" || action.status === "submitted";
+  const runPreflight = async () => {
+    const res = await run.run(() => post<{ preflight: ReleasePreflight }>(`/api/actions/${action.id}/preflights`, {}), t("action.preflightRecorded"));
+    if (res) list.reload();
+  };
+  const preflights = list.data?.preflights ?? [];
+  return (
+    <section className="side-section">
+      <h3>{t("action.preflightTitle")}</h3>
+      <p className="muted small">{t("action.preflightNote")}</p>
+      {mayRun ? (
+        <div className="button-row">
+          <button type="button" disabled={run.busy} onClick={runPreflight}>
+            {run.busy ? t("action.runningPreflight") : t("action.runPreflight")}
+          </button>
+        </div>
+      ) : null}
+      <Notice notice={run.notice} />
+      {list.error ? (
+        <LoadError error={list.error} onRetry={list.reload} />
+      ) : preflights.length === 0 ? (
+        <p className="muted small">{t("action.preflightNone")}</p>
+      ) : (
+        <ul className="decisions">
+          {preflights.map((p) => (
+            <li key={p.preflightId}>
+              <span className={`verdict verdict-${p.state === "current" ? "pass" : "block"}`}>
+                {p.state === "current" ? t("action.preflightCurrent") : t("action.preflightExpired")}
+              </span>
+              <span>
+                {p.predictedDecision === "PERMIT" ? t("action.preflightNoBlockers") : t("action.preflightWouldBlock")}
+                <span className="muted small"> {when(p.createdAt)}</span>
+                {p.predictedBlockers.length > 0 ? (
+                  <span className="small">
+                    {" "}
+                    {t("action.preflightBlockersLabel")}: {p.predictedBlockers.map((b) => reason(b)).join("; ")}
+                  </span>
+                ) : null}
+                <span className="muted small">
+                  {" "}
+                  {p.checkResults.filter((c) => c.result === "pass").length}/{p.checkResults.length} {t("action.preflightChecksPassed")}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -536,6 +598,7 @@ export function ActionPage({ user, matterId, actionId }: { user: User; matterId:
         </div>
         <aside className="action-side">
           <ReleasePanel user={user} data={data} reload={reload} />
+          <PreflightPanel data={data} />
           <ApprovalsPanel user={user} data={data} reload={reload} />
           <RedactionPanel user={user} data={data} reload={reload} />
           <OutcomePanel user={user} data={data} />

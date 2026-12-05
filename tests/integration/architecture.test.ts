@@ -77,11 +77,20 @@ test("executeProtectedActionAsync is reached only from the HTTP routes, the job 
   assert.deepEqual(writers(/executeProtectedActionAsync\(/), ["src/server/proofspine/advisory-airlock.ts", "src/server/proofspine/execution.ts", "src/server/proofspine/jobs.ts", "src/server/routes.ts"]);
 });
 
-test("the gate decision function is only invoked by execution, dispatch and replay", () => {
+test("the gate decision function is only invoked by execution, dispatch, replay and the preflight rehearsal", () => {
+  // RFC-079 registration (disclosed pin update): preflight-pg.ts is the
+  // fifth invoker. A preflight is a non-authoritative rehearsal — it
+  // runs decide() over the same snapshot the gate would consume and
+  // records the outcome as a preflight record; it persists no
+  // evaluation, inserts no execution, and the gate never reads its
+  // table (proven by tests/integration/release-preflight-pg.test.ts).
+  // Registering it here is deliberate: any FURTHER file reaching for
+  // decide() fails this test.
   assert.deepEqual(writers(/\bdecide\(/), [
     "src/server/proofspine/dispatcher-pg.ts",
     "src/server/proofspine/dispatcher.ts",
     "src/server/proofspine/execution-pg.ts",
+    "src/server/proofspine/preflight-pg.ts",
     "src/server/proofspine/replay.ts",
   ]);
 });

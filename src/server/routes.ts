@@ -64,6 +64,7 @@ import { getContentAsync } from "./domain/contents.js";
 import { getActivePolicyAsync, getPolicyVersionAsync, listPolicyVersionsAsync } from "./domain/policies.js";
 import { activateRuleTemplateAsync, getRuleTemplateAsync, listMatterRuleCitationsAsync, listRuleTemplatesAsync, recordMatterRuleCitationsAsync, registerRuleTemplateAsync, reclassifyRuleTemplateAsync, resolveRuleTemplateCitationsAsync, retireRuleTemplateAsync } from "./domain/rule-templates.js";
 import { executeProtectedActionAsync, previewGateAsync } from "./proofspine/execution.js";
+import { listPreflightsAsync, runPreflightAsync } from "./proofspine/preflight.js";
 import { cancelJobAsync, listJobsAsync, listOutboxAsync, scheduleExecutionAsync } from "./proofspine/jobs.js";
 import { replayEvaluationAsync } from "./proofspine/replay.js";
 import { decisionLatencyHours, finalizeMatterAsync } from "./proofspine/ledger.js";
@@ -1596,6 +1597,41 @@ export function buildRouter(): Router {
       // (ctx.app.pgGate), on the SQLite dev/test gate otherwise. The matter
       // wall above is now checked against the store, on either backend.
       return { body: await previewGateAsync(ctx.app, String(ctx.params["actionId"]), ctx.user.id, ctx.app.pgGate) };
+    },
+  });
+  // Release Preflight (RFC-079): the gate preview made durable — the
+  // same snapshot + decide(), recorded as a preflight. Access mirrors
+  // gate-preview exactly (matters.read + the action's matter wall). A
+  // preflight records a rehearsal only: it writes no gate evaluation,
+  // satisfies no approval, and authorizes nothing.
+  r.add({
+    method: "POST",
+    path: "/api/actions/:actionId/preflights",
+    access: "matters.read",
+    handler: async (ctx: Ctx) => {
+      const actionId = String(ctx.params["actionId"]);
+      await requireActionMatter(ctx, actionId);
+      const body = parse(
+        v.object({ releaseProfileRef: v.nullable(v.string({ min: 1, max: 200 })) }, ["releaseProfileRef"]),
+        ctx.body ?? {},
+      );
+      const preflight = await runPreflightAsync(
+        ctx.app,
+        { actionId, requesterId: ctx.user.id, releaseProfileRef: body.releaseProfileRef ?? null },
+        ctx.app.pgGate,
+      );
+      return { status: 201, body: { preflight } };
+    },
+  });
+  r.add({
+    method: "GET",
+    path: "/api/actions/:actionId/preflights",
+    access: "matters.read",
+    handler: async (ctx: Ctx) => {
+      const actionId = String(ctx.params["actionId"]);
+      await requireActionMatter(ctx, actionId);
+      const preflights = await listPreflightsAsync(ctx.app, { actionId, requesterId: ctx.user.id }, ctx.app.pgGate);
+      return { body: { preflights } };
     },
   });
   r.add({

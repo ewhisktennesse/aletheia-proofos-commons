@@ -220,6 +220,30 @@ export interface GateResult {
   evaluatedAt?: string;
 }
 
+/** RFC-079: a recorded release preflight — a rehearsal, never an authorization. */
+export interface PreflightCheckResult {
+  check: string;
+  result: "pass" | "block" | "warn";
+  reasons: string[];
+}
+
+export interface ReleasePreflight {
+  preflightId: string;
+  type: "release_preflight";
+  notAnAuthorization: true;
+  matterId: string;
+  actionId: string;
+  releaseProfileRef: string | null;
+  policy: { policyId: string; version: number };
+  predictedDecision: "PERMIT" | "DENY";
+  checkResults: PreflightCheckResult[];
+  predictedBlockers: string[];
+  evaluatedSnapshotHash: string;
+  createdBy: string;
+  createdAt: string;
+  state: "current" | "expired";
+}
+
 export interface EvaluationSummary extends GateResult {
   evaluationId: string;
   phase: string;

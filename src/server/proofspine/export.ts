@@ -17,6 +17,7 @@ import { newId } from "../util.js";
 import { getMatterRowAsync, matterView } from "../domain/matters.js";
 import { getContentAsync } from "../domain/contents.js";
 import { getPolicyVersionAsync, type PolicyVersionRecord } from "../domain/policies.js";
+import { assertGateEvaluationEnvelope } from "./records.js";
 import { currentSourceManifestHash } from "../source-manifest.js";
 
 export const PACKAGE_FORMAT = "aletheia.evidence-package/v1";
@@ -118,6 +119,13 @@ export async function buildEvidencePackageAsync(app: AppContext, matterId: strin
       ledgerRecords: parseEnv(await tx.all("SELECT envelope_json FROM ledger_records WHERE matter_id = ?", matterId)),
       events: events as unknown as unknown[],
     };
+
+    // RFC-079 type separation: every item in the evaluations set must be
+    // a signed gate evaluation envelope. A preflight record (a rehearsal,
+    // type "release_preflight") offered here — or anything else that is
+    // not a gate evaluation — fails the export closed, before any of it
+    // is hashed into the manifest.
+    for (const env of records["evaluations"] ?? []) assertGateEvaluationEnvelope(env, "evaluations");
 
     // Every policy version referenced by an evaluation or approval.
     const policyRefs = new Map<string, { policyId: string; version: number }>();
