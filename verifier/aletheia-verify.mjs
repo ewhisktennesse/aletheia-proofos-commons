@@ -168,6 +168,13 @@ if (json) {
   if (failClosed) process.stdout.write(`  mode       fail-closed (warnings treated as failures)\n`);
   if (s.matterReference || failClosed) process.stdout.write(`\n`);
   for (const c of report.checks) process.stdout.write(`${line(c)}\n`);
+  // Milestone 1: the five claim blocks, reported separately — never
+  // collapsed into the single VALID/INVALID verdict below.
+  process.stdout.write(`\nclaims (reported separately; substantive correctness is never established by verification):\n`);
+  for (const name of ["integrity", "authorization", "executionCorrespondence", "policyReplay"]) {
+    process.stdout.write(`  ${name.padEnd(24)} ${report.claims[name].status}\n`);
+  }
+  process.stdout.write(`  ${"substantiveCorrectness".padEnd(24)} ${report.claims.substantiveCorrectness.status} (review attestation present: ${report.claims.substantiveCorrectness.reviewAttestationPresent})\n`);
   process.stdout.write(`\n${report.valid ? "VALID" : "INVALID"}: ${report.errorCount} error(s), ${report.warningCount} warning(s)\n`);
   process.stdout.write(`\n${RESULT_LIMITS}\n`);
 }

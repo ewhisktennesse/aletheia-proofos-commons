@@ -2340,6 +2340,221 @@ def _source_manifest_problems(doc):
     return problems
 
 
+# Milestone 1 (blueprint section 13, backlog AP013): the five-claim
+# verification view. Mirror of verificationClaims in
+# core/verification-claims.js — see that file for the full design notes.
+# A PURE function over a finished verify_package result: it groups the
+# findings the verifier already produced into integrity, authorization,
+# executionCorrespondence and policyReplay blocks, and states
+# substantiveCorrectness as NOT_ESTABLISHED. INDETERMINATE lives only in
+# this reporting layer. The two implementations are differential-tested
+# for byte-identical claim blocks.
+CLAIM_INTEGRITY_IDS = [
+    "format", "format.collections", "manifest.schema", "manifest.signature",
+    "manifest.entries", "manifest.coverage", "contents", "signatures",
+    "chain", "chain.head", "attestation", "matter.binding",
+    "retrieval.snapshot", "source-manifest", "commitments",
+    "envelope-encryption", "transparency", "timestamp", "system-chain",
+    "checkpoint", "ledger", "revocation.binding", "verifier.exception",
+]
+CLAIM_TRUST_IDS = ["trust", "trust.keys", "trust.keyset"]
+CLAIM_LIMIT_OMISSION = (
+    "An internally consistent evidence package does not establish that the institution disclosed every relevant event: "
+    "a truncated or conflicting history is detectable only where externally trusted checkpoint evidence is available."
+)
+CLAIM_LIMIT_INFORMATIONAL = (
+    "Some recorded fields are informational and are not trusted by the verifiers (for example the recorded CMS verification "
+    "summary, and salted-commitment values whose committed contents are not in the package by design)."
+)
+CLAIM_ASSUMPTION_PROVENANCE = (
+    "Gate snapshots are built by the server from database state inside the gate transaction, never supplied by the client; "
+    "the recorded inputs the verifier replays are trusted to have that provenance."
+)
+CLAIM_FINDING_NO_ANCHOR = "trust: failed — no independent trust anchor could be established, so no claim can be established from this run"
+CLAIM_FINDING_EMBEDDED = "trust: embedded keys — trust was taken from the package itself, so this run establishes internal consistency only"
+CLAIM_FINDING_NO_RECEIPTS = "receipts: none in this package — execution correspondence is vacuous"
+CLAIM_FINDING_DENY_ONLY = "evaluations: every recorded execute-phase decision was DENY — no authorization was granted"
+CLAIM_FINDING_REPLAY_DISABLED = "replay: not evaluated — deterministic replay was disabled for this verification run"
+CLAIM_FINDING_DISCLOSURE = (
+    "contents: document bodies were withheld by this export (hashes-only), so recorded findings about document content could not be independently re-derived"
+)
+
+
+def _claim_outcomes(checks):
+    """Worst outcome per check id: failed > warning > verified."""
+    oc = {}
+    for c in checks:
+        cur = "failed" if not c["ok"] else "warning" if c["severity"] == "warning" else "verified"
+        prev = oc.get(c["id"])
+        if prev == "failed" or cur == "failed":
+            oc[c["id"]] = "failed"
+        elif prev == "warning" or cur == "warning":
+            oc[c["id"]] = "warning"
+        else:
+            oc[c["id"]] = "verified"
+    return oc
+
+
+def verification_claims(result):
+    checks = result.get("checks") or []
+    summary = result.get("summary") or {}
+    detail = summary.get("claimsDetail") or {}
+    oc = _claim_outcomes(checks)
+
+    def out(cid):
+        return oc.get(cid)
+
+    evaluation_fact_errors = detail.get("evaluationFactErrors", 0)
+    replay_mismatches = detail.get("replayMismatches", 0)
+    replayed_evaluations = detail.get("replayedEvaluations", 0)
+    evaluations_count = detail.get("evaluations", 0)
+    replay_enabled = detail.get("replayEnabled", True) is not False
+    execute_permit = detail.get("executePermit", 0)
+    execute_evaluations = detail.get("executePermit", 0) + detail.get("executeDeny", 0)
+    receipt_authorization_errors = detail.get("receiptAuthorizationErrors", 0)
+    receipt_correspondence_errors = detail.get("receiptCorrespondenceErrors", 0)
+    receipt_count = detail.get("receiptCount", 0)
+    approval_records = detail.get("approvalRecords", 0)
+
+    trust_failed = any(out(t) == "failed" for t in CLAIM_TRUST_IDS)
+    trust_aborted = trust_failed and "manifest.signature" not in oc
+    embedded_trust = result.get("trust") == "embedded-keys-UNTRUSTED"
+    export_mode = summary.get("exportMode")
+
+    def by_ids(ids):
+        findings = []
+        failed = warned = verified = False
+        for cid in ids:
+            o = out(cid)
+            if o is None:
+                continue
+            findings.append("%s: %s" % (cid, o))
+            if o == "failed":
+                failed = True
+            elif o == "warning":
+                warned = True
+            else:
+                verified = True
+        status = "FAILED" if failed else "INDETERMINATE" if warned else "VERIFIED" if verified else "NOT_EVALUATED"
+        return {"status": status, "findings": findings}
+
+    # ---- integrity -------------------------------------------------------
+    integrity = by_ids(CLAIM_INTEGRITY_IDS)
+    if trust_aborted:
+        integrity["findings"].append(CLAIM_FINDING_NO_ANCHOR)
+        if integrity["status"] != "FAILED":
+            integrity["status"] = "INDETERMINATE"
+    elif embedded_trust:
+        integrity["findings"].append(CLAIM_FINDING_EMBEDDED)
+        if integrity["status"] == "VERIFIED":
+            integrity["status"] = "INDETERMINATE"
+
+    # ---- authorization ---------------------------------------------------
+    authorization = {"status": "NOT_EVALUATED", "findings": []}
+    if "evaluations" in oc:
+        authorization["findings"].append("evaluations: %s" % out("evaluations"))
+    if "revocation" in oc:
+        authorization["findings"].append("revocation: %s" % out("revocation"))
+    if receipt_authorization_errors > 0:
+        authorization["findings"].append("receipts.authorization: failed")
+    authorization_failed = (
+        evaluation_fact_errors > 0
+        or replay_mismatches > 0
+        or receipt_authorization_errors > 0
+        or out("revocation") == "failed"
+        or (execute_evaluations > 0 and execute_permit == 0)
+    )
+    if execute_evaluations > 0 and execute_permit == 0:
+        authorization["findings"].append(CLAIM_FINDING_DENY_ONLY)
+    if trust_aborted:
+        authorization["findings"].append(CLAIM_FINDING_NO_ANCHOR)
+        authorization["status"] = "INDETERMINATE"
+    elif authorization_failed:
+        authorization["status"] = "FAILED"
+    elif execute_permit > 0 or out("evaluations") == "verified":
+        authorization["status"] = "VERIFIED"
+        if out("revocation") == "warning":
+            authorization["status"] = "INDETERMINATE"
+        if export_mode is not None and export_mode != "full":
+            authorization["findings"].append(CLAIM_FINDING_DISCLOSURE)
+            authorization["status"] = "INDETERMINATE"
+        if embedded_trust:
+            authorization["findings"].append(CLAIM_FINDING_EMBEDDED)
+            authorization["status"] = "INDETERMINATE"
+    elif embedded_trust:
+        authorization["findings"].append(CLAIM_FINDING_EMBEDDED)
+        authorization["status"] = "INDETERMINATE"
+
+    # ---- executionCorrespondence -----------------------------------------
+    correspondence = {"status": "NOT_EVALUATED", "findings": []}
+    if "receipts" in oc:
+        correspondence["findings"].append("receipts: %s" % out("receipts"))
+    if receipt_correspondence_errors > 0:
+        correspondence["findings"].append("receipts.correspondence: failed")
+    if trust_aborted:
+        correspondence["findings"].append(CLAIM_FINDING_NO_ANCHOR)
+        correspondence["status"] = "INDETERMINATE"
+    elif receipt_correspondence_errors > 0:
+        correspondence["status"] = "FAILED"
+    elif out("receipts") == "verified":
+        correspondence["status"] = "VERIFIED"
+        if receipt_count == 0:
+            correspondence["findings"].append(CLAIM_FINDING_NO_RECEIPTS)
+        if embedded_trust:
+            correspondence["findings"].append(CLAIM_FINDING_EMBEDDED)
+            correspondence["status"] = "INDETERMINATE"
+    elif embedded_trust:
+        correspondence["findings"].append(CLAIM_FINDING_EMBEDDED)
+        correspondence["status"] = "INDETERMINATE"
+
+    # ---- policyReplay ------------------------------------------------------
+    policy_replay = {"status": "NOT_EVALUATED", "findings": []}
+    if "policy" in oc:
+        policy_replay["findings"].append("policy: %s" % out("policy"))
+    if "replays" in oc:
+        policy_replay["findings"].append("replays: %s" % out("replays"))
+    if not replay_enabled:
+        policy_replay["findings"].append(CLAIM_FINDING_REPLAY_DISABLED)
+    elif evaluations_count > 0:
+        if replay_mismatches > 0:
+            policy_replay["findings"].append(
+                "replay: failed — %d of %d recorded decision(s) did not reproduce from their recorded inputs" % (replay_mismatches, evaluations_count)
+            )
+        else:
+            policy_replay["findings"].append(
+                "replay: verified — %d of %d recorded decision(s) reproduced deterministically" % (replayed_evaluations, evaluations_count)
+            )
+    if trust_aborted:
+        policy_replay["findings"].append(CLAIM_FINDING_NO_ANCHOR)
+        policy_replay["status"] = "INDETERMINATE"
+    elif out("policy") == "failed" or out("replays") == "failed" or replay_mismatches > 0:
+        policy_replay["status"] = "FAILED"
+    elif not replay_enabled or evaluations_count == 0:
+        policy_replay["status"] = "NOT_EVALUATED"
+    elif out("policy") == "warning" or out("replays") == "warning":
+        policy_replay["status"] = "INDETERMINATE"
+    else:
+        policy_replay["status"] = "VERIFIED"
+        if embedded_trust:
+            policy_replay["findings"].append(CLAIM_FINDING_EMBEDDED)
+            policy_replay["status"] = "INDETERMINATE"
+
+    trust_assumptions = ["trust mode: %s" % (result.get("trust") or "none"), CLAIM_ASSUMPTION_PROVENANCE]
+    verification_limitations = [RESULT_LIMITS, CLAIM_LIMIT_OMISSION, CLAIM_LIMIT_INFORMATIONAL]
+    if export_mode is not None and export_mode != "full":
+        verification_limitations.append(CLAIM_FINDING_DISCLOSURE)
+
+    return {
+        "integrity": integrity,
+        "authorization": authorization,
+        "executionCorrespondence": correspondence,
+        "policyReplay": policy_replay,
+        "substantiveCorrectness": {"status": "NOT_ESTABLISHED", "reviewAttestationPresent": approval_records > 0},
+        "trustAssumptions": trust_assumptions,
+        "verificationLimitations": verification_limitations,
+    }
+
+
 def verify_package(pkg, trusted_keys=None, fingerprints=None, allow_embedded_keys=False, replay=True, revocation_list=None, tsa_root_fingerprint=None, keyset_statement=None, root_fingerprint=None, source_manifest=None, fail_closed=False):
     r = Report()
     summary = {}
@@ -2376,14 +2591,39 @@ def verify_package(pkg, trusted_keys=None, fingerprints=None, allow_embedded_key
             if pred(c) and c["id"] not in seen:
                 seen.append(c["id"])
         return seen
-    return {"valid": not errs, "failClosed": bool(fail_closed), "trust": summary.get("trust", "none"), "summary": summary, "checks": r.checks,
-            "errorCount": len(errs), "warningCount": len([c for c in r.checks if c["severity"] == "warning"]),
-            "verifiedClaims": claim_ids(lambda c: c["ok"] and c["severity"] == "info"),
-            "unverifiedClaims": claim_ids(lambda c: not c["ok"]),
-            "warningClaims": claim_ids(lambda c: c["severity"] == "warning")}
+    result = {"valid": not errs, "failClosed": bool(fail_closed), "trust": summary.get("trust", "none"), "summary": summary, "checks": r.checks,
+              "errorCount": len(errs), "warningCount": len([c for c in r.checks if c["severity"] == "warning"]),
+              "verifiedClaims": claim_ids(lambda c: c["ok"] and c["severity"] == "info"),
+              "unverifiedClaims": claim_ids(lambda c: not c["ok"]),
+              "warningClaims": claim_ids(lambda c: c["severity"] == "warning")}
+    # Milestone 1 (blueprint section 13): the five-claim view over this
+    # finished result — additive output only, computed after fail-closed
+    # promotion so the claim statuses reflect the requested severities.
+    # The JavaScript verifier attaches the identical block.
+    result["claims"] = verification_claims(result)
+    return result
 
 
 def _run(pkg, trusted_keys, fingerprints, allow_embedded_keys, replay, r, summary, revocation_list=None, tsa_root_fingerprint=None, keyset_statement=None, root_fingerprint=None, source_manifest=None):
+    # Milestone 1: classified counters for the five-claim view
+    # (verification_claims below). The "evaluations" and "receipts" checks
+    # aggregate two claim aspects each; these counters record the split so
+    # the view can report authorization vs policyReplay and authorization
+    # vs executionCorrespondence separately. Additive summary fields only;
+    # the JavaScript verifier records the identical counters.
+    summary["claimsDetail"] = {
+        "evaluations": 0,
+        "evaluationFactErrors": 0,
+        "replayMismatches": 0,
+        "replayedEvaluations": 0,
+        "replayEnabled": bool(replay),
+        "executePermit": 0,
+        "executeDeny": 0,
+        "receiptAuthorizationErrors": 0,
+        "receiptCorrespondenceErrors": 0,
+        "receiptCount": 0,
+        "approvalRecords": 0,
+    }
     is_v2 = pkg.get("format") == PACKAGE_FORMAT_V2
     allowed_members = PACKAGE_MEMBERS_V2 if is_v2 else PACKAGE_MEMBERS
     if not isinstance(pkg, dict) or pkg.get("format") not in (PACKAGE_FORMAT, PACKAGE_FORMAT_V2) or not isinstance(pkg.get("manifest"), dict) \
@@ -2409,6 +2649,8 @@ def _run(pkg, trusted_keys, fingerprints, allow_embedded_keys, replay, r, summar
         r.error("format.collections", "records.retrievalSnapshots is not a list")
         return
     present_collections = ALL_COLLECTIONS + [c for c in OPTIONAL_RECORD_COLLECTIONS if isinstance(records.get(c), list)]
+    summary["claimsDetail"]["approvalRecords"] = len(records["approvals"])
+    summary["claimsDetail"]["receiptCount"] = len(records["exportReceipts"])
 
     if keyset_statement is not None or root_fingerprint:
         if keyset_statement is None:
@@ -2750,6 +2992,9 @@ def _run(pkg, trusted_keys, fingerprints, allow_embedded_keys, replay, r, summar
     evaluations = {}
     ref_errors = 0
     replay_matches = 0
+    replay_mismatches = 0
+    execute_permit = 0
+    execute_deny = 0
 
     def revoked_before(revocations, field, target_id, collection, ev_seq):
         for rv in revocations:
@@ -2762,6 +3007,11 @@ def _run(pkg, trusted_keys, fingerprints, allow_embedded_keys, replay, r, summar
 
     for env in records["evaluations"]:
         ev = env["payload"]
+        if ev.get("phase") == "execute":
+            if ev.get("decision") == "PERMIT":
+                execute_permit += 1
+            elif ev.get("decision") == "DENY":
+                execute_deny += 1
         ev_hash = envelope_hashes.get(("evaluations", ev["evaluationId"]))
         evaluations[ev["evaluationId"]] = (ev, ev_hash)
         ev_event = attestation(ev_hash, ["gate.evaluated"]) if ev_hash else None
@@ -2836,52 +3086,72 @@ def _run(pkg, trusted_keys, fingerprints, allow_embedded_keys, replay, r, summar
             res = decide(snap, pv["definition"] if pv else None)
             same = res["decision"] == ev["decision"] and canonicalize(res["checks"]) == canonicalize(ev["checks"]) and canonicalize(res["reasons"]) == canonicalize(ev["reasons"])
             if not same:
+                replay_mismatches += 1
                 errs.append("independent replay produced %s %s but the record says %s %s" % (res["decision"], res["reasons"], ev["decision"], ev["reasons"]))
             else:
                 replay_matches += 1
         for m in errs:
             r.error("evaluations", "%s: %s" % (ev["evaluationId"], m))
         ref_errors += len(errs)
+    summary["claimsDetail"]["evaluations"] = len(records["evaluations"])
+    summary["claimsDetail"]["replayMismatches"] = replay_mismatches
+    summary["claimsDetail"]["evaluationFactErrors"] = ref_errors - replay_mismatches
+    summary["claimsDetail"]["replayedEvaluations"] = replay_matches + replay_mismatches
+    summary["claimsDetail"]["executePermit"] = execute_permit
+    summary["claimsDetail"]["executeDeny"] = execute_deny
     if ref_errors == 0:
         r.ok("evaluations", "%d evaluation(s) consistent; %d replayed independently" % (len(records["evaluations"]), replay_matches))
 
     rcp_errors = 0
+    receipt_authorization_errors = 0
+    receipt_correspondence_errors = 0
     for env in records["exportReceipts"]:
         rc = env["payload"]
-        errs = []
+        # Milestone 1 claims split (mirrors core/verify-core.js): errors
+        # about the authorizing evaluation itself go to errs_auth; errors
+        # about whether the recorded execution corresponds to that
+        # authorization (payload, revision, recipient, dispatch decision)
+        # go to errs_corr. Emission order is unchanged (auth, then corr).
+        errs_auth = []
+        errs_corr = []
         auth = evaluations.get(rc["authorization"]["evaluationId"])
         if auth is None:
-            errs.append("authorizing evaluation not in package")
+            errs_auth.append("authorizing evaluation not in package")
         else:
             aev, ahash = auth
             if ahash != rc["authorization"]["envelopeHash"]:
-                errs.append("authorizing evaluation hash mismatch")
+                errs_auth.append("authorizing evaluation hash mismatch")
             if aev["decision"] != "PERMIT" or aev["phase"] != "execute":
-                errs.append("execution was not authorized by an execute-phase PERMIT")
+                errs_auth.append("execution was not authorized by an execute-phase PERMIT")
             if aev["actionId"] != rc["actionId"]:
-                errs.append("authorizing evaluation is for another action")
+                errs_auth.append("authorizing evaluation is for another action")
             a = aev["inputSnapshot"]["action"]
             if a["payloadHash"] != rc["payloadHash"] or a["revision"] != rc["actionRevision"] or canonicalize(a["recipient"]) != canonicalize(rc["recipient"]):
-                errs.append("released payload, revision or recipient differs from what was authorized")
+                errs_corr.append("released payload, revision or recipient differs from what was authorized")
         disp = evaluations.get(rc["dispatchAuthorization"]["evaluationId"])
         if disp is None:
-            errs.append("dispatch-time evaluation not in package")
+            errs_corr.append("dispatch-time evaluation not in package")
         else:
             dev, dhash = disp
             if dhash != rc["dispatchAuthorization"]["envelopeHash"]:
-                errs.append("dispatch evaluation hash mismatch")
+                errs_corr.append("dispatch evaluation hash mismatch")
             if dev["phase"] != "dispatch" or dev["decision"] != rc["dispatchAuthorization"]["decision"]:
-                errs.append("dispatch evaluation phase/decision mismatch")
+                errs_corr.append("dispatch evaluation phase/decision mismatch")
             if rc["outcome"] == "DELIVERED" and dev["decision"] != "PERMIT":
-                errs.append("DELIVERED without a dispatch-time PERMIT")
+                errs_corr.append("DELIVERED without a dispatch-time PERMIT")
             if rc["outcome"] == "HALTED" and dev["decision"] != "DENY":
-                errs.append("HALTED without a dispatch-time DENY")
+                errs_corr.append("HALTED without a dispatch-time DENY")
             halt_code = "DISPATCH_GATE_DENIED_AFTER_UNCONFIRMED_ATTEMPTS" if rc["outcomeDetail"]["attempts"] > 1 else "DISPATCH_GATE_DENIED"
             if rc["outcome"] == "HALTED" and rc["outcomeDetail"]["code"] != halt_code:
-                errs.append("HALTED after %s attempt(s) must carry code %s" % (rc["outcomeDetail"]["attempts"], halt_code))
+                errs_corr.append("HALTED after %s attempt(s) must carry code %s" % (rc["outcomeDetail"]["attempts"], halt_code))
+        errs = errs_auth + errs_corr
         for m in errs:
             r.error("receipts", "%s: %s" % (rc["receiptId"], m))
         rcp_errors += len(errs)
+        receipt_authorization_errors += len(errs_auth)
+        receipt_correspondence_errors += len(errs_corr)
+    summary["claimsDetail"]["receiptAuthorizationErrors"] = receipt_authorization_errors
+    summary["claimsDetail"]["receiptCorrespondenceErrors"] = receipt_correspondence_errors
     if rcp_errors == 0:
         r.ok("receipts", "%d receipt(s) consistent with their authorizations" % len(records["exportReceipts"]))
 
@@ -3455,6 +3725,12 @@ def main(argv) -> int:
         for c in report["checks"]:
             tag = "FAIL" if c["severity"] == "error" else "WARN" if c["severity"] == "warning" else " ok "
             print("%s  %-20s %s" % (tag, c["id"], c["message"]))
+        # Milestone 1: the five claim blocks, reported separately — never
+        # collapsed into the single VALID/INVALID verdict below.
+        print("\nclaims (reported separately; substantive correctness is never established by verification):")
+        for name in ("integrity", "authorization", "executionCorrespondence", "policyReplay"):
+            print("  %-24s %s" % (name, report["claims"][name]["status"]))
+        print("  %-24s %s (review attestation present: %s)" % ("substantiveCorrectness", report["claims"]["substantiveCorrectness"]["status"], str(report["claims"]["substantiveCorrectness"]["reviewAttestationPresent"]).lower()))
         print("\n%s: %d error(s), %d warning(s) [independent Python implementation]%s" % ("VALID" if report["valid"] else "INVALID", report["errorCount"], report["warningCount"], " [fail-closed: warnings treated as failures]" if fail_closed else ""))
         print("\n" + RESULT_LIMITS)
     return 0 if report["valid"] else 1

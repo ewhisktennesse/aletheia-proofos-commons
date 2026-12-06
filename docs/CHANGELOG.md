@@ -12,6 +12,27 @@ the baseline audit (Agent A). If a source change is not listed below,
 it is not because it did not happen; it is because it is not this
 agent's to record.
 
+## Unreleased — five-claim verification view (2026-12-05)
+
+- **Milestone 1: verifiers report five claims, not just a verdict.** Both
+  offline verifiers (JavaScript `core/verify-core.js` and Python
+  `verifier/python/aletheia_verify.py`, same change) attach an additive
+  `claims` block to every package verification result: `integrity`,
+  `authorization`, `executionCorrespondence` and `policyReplay`, each
+  VERIFIED / FAILED / INDETERMINATE / NOT_EVALUATED, plus
+  `substantiveCorrectness`, which is always NOT_ESTABLISHED (verification
+  proves a release was authorized and carried out as recorded; it does not
+  judge the released document). The block also carries `trustAssumptions`
+  and `verificationLimitations`. Supporting change: both verifiers record
+  classified `summary.claimsDetail` counters (evaluation fact errors vs
+  replay mismatches; receipt authorization errors vs correspondence
+  errors). No existing result field changed; the v1/v2 fixtures verify
+  unchanged; the two implementations are differential-tested for
+  byte-identical claim blocks. Build spec:
+  `docs/build-specs/verification-claims-build-spec.md`, including the
+  F001–F028 fixture map. End-to-end slice test:
+  `tests/integration/milestone1-document-release-slice.test.ts`.
+
 ## Unreleased — v23 pilot provisioning (2026-12-02)
 
 - **Pilot provisioning + Aletheia AI advisor option (ADR 040).** New

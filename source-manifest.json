@@ -1,6 +1,6 @@
 {
   "type": "source_manifest",
-  "manifestId": "srcmanifest_d0de3b82b29e98714b8248846aa3fb23",
+  "manifestId": "srcmanifest_27b52cb004a276d8566ec58313281031",
   "version": "22.0.1",
   "scope": {
     "include": [
@@ -74,6 +74,10 @@
       "sha256": "1ae4c13143e45d6326dd300935fbb30513c6f1e0a11503082eb517542230b6e4"
     },
     {
+      "path": "core/result-limits.js",
+      "sha256": "94f33ae871b8e4b500952c498b410a3dabad9a125cbefd4805e8f119b6ad2a76"
+    },
+    {
       "path": "core/reveal-fields.js",
       "sha256": "904072c15a35629340e125fabbd6f2da209c3c8c1606734963512b930b9909dc"
     },
@@ -98,8 +102,12 @@
       "sha256": "0a4ffa4840a8472ded7ac80a7c93ab74c04a639ae1fcb804a3ad08477d0782c9"
     },
     {
+      "path": "core/verification-claims.js",
+      "sha256": "a4b96d363c7f281b68483528edec2ed353b88654f065965c06ae3067b51b24e3"
+    },
+    {
       "path": "core/verify-core.js",
-      "sha256": "f595f0998bc6a5f90b0c1106bd039fa20c7ab0b81c7d0a44788dad437061ef88"
+      "sha256": "f13a7b7d7d8e6a793ba49799f93d360b0b96bdde73b05b4c49d5c956767761cb"
     },
     {
       "path": "docker-compose.yml",
@@ -1278,6 +1286,10 @@
       "sha256": "abbe00ebcae9ff2b12ba3eada4f58b03b1b02679e07ea7b4393a45f42f1f8588"
     },
     {
+      "path": "tests/integration/milestone1-document-release-slice.test.ts",
+      "sha256": "029fc868ed0f77ae149c597d904182702750d60159c8f6b3b43c443421b5cece"
+    },
+    {
       "path": "tests/integration/multiprocess.test.ts",
       "sha256": "4bbb0cb6fd1d4d944effa3302143885d2894b521d4da6775636684394fd6dbea"
     },
@@ -1408,6 +1420,10 @@
     {
       "path": "tests/integration/v21-proofspine-branches.test.ts",
       "sha256": "6115958e9c1ac8032e5cb1228c4add098c2714a1d403d1a70d3bc01e19841d61"
+    },
+    {
+      "path": "tests/integration/verification-claims.test.ts",
+      "sha256": "7251b019c2871ed5afbfdd80aafda01e3cbe5354e1061625bc1e91c7063d25b2"
     },
     {
       "path": "tests/integration/whole-package-tamper.test.ts",
@@ -1630,6 +1646,10 @@
       "sha256": "6bbb87d026b225519a95df36c0913f72266aa6f7df471f4ae2efbdf027c9f712"
     },
     {
+      "path": "tests/unit/verification-claims.test.ts",
+      "sha256": "3bb641f172ba5704035221a3475220c58734050bb0b909c932c029127f308266"
+    },
+    {
       "path": "tests/unit/verify-fail-closed.test.ts",
       "sha256": "6ec8027f028dd53d53a0a0fd73b0f07f007a06ed638964e4fad72b3034a7c940"
     },
@@ -1659,7 +1679,7 @@
     },
     {
       "path": "verifier/aletheia-verify.mjs",
-      "sha256": "6d00d793a3b37cb21e8be4af9a0edb2d5149f949177774814ca434a66a930655"
+      "sha256": "2bffadeb3b29df3a0af2bbbb711ae28f5c508a96ae0e2a6e65570da5702c42c9"
     },
     {
       "path": "verifier/product-version.mjs",
@@ -1667,7 +1687,7 @@
     },
     {
       "path": "verifier/python/aletheia_verify.py",
-      "sha256": "3b9a3771504ad378c51392e5f6ee68f06079dd4ad58274d9706b746e3d3bffdd"
+      "sha256": "3795f67c2e8d9cd7c99ec871aea4a19e27fab60827bad77fa20b03f391a19c10"
     },
     {
       "path": "verifier/python/batch_verify.py",
@@ -1798,8 +1818,8 @@
       "sha256": "976536f69c18e45bbe3f4ab64914b67843f90eab591f48ccf487b213b9c6ba67"
     }
   ],
-  "fileCount": 441,
-  "manifestHash": "sha256:d0de3b82b29e98714b8248846aa3fb237d5318e878114c7dd2fd5d198675dffc",
-  "supersedesRef": "sha256:76be192c8c477004f1311495db9169b3c69c1b9faa4b0d723584e61be92e16cb",
-  "createdAt": "2026-12-05T00:31:08.020Z"
+  "fileCount": 446,
+  "manifestHash": "sha256:27b52cb004a276d8566ec58313281031fffb672076e6076fe7229661363a1581",
+  "supersedesRef": "sha256:d0de3b82b29e98714b8248846aa3fb237d5318e878114c7dd2fd5d198675dffc",
+  "createdAt": "2026-12-05T23:48:08.151Z"
 }

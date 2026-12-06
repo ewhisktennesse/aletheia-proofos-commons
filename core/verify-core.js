@@ -30,6 +30,7 @@ import { SOURCE_MANIFEST_HASH_PATTERN, computeSourceManifestHash, sourceManifest
 import { decide } from "./gate-decision.js";
 import { scanForEvidence } from "./redaction-scan.js";
 import { getSubtle } from "./subtle.js";
+import { verificationClaims } from "./verification-claims.js";
 
 export const PACKAGE_FORMAT = "aletheia.evidence-package/v1";
 export const PACKAGE_FORMAT_V2 = "aletheia.evidence-package/v2";
@@ -104,11 +105,12 @@ export const PACKAGE_NOTICES = Object.freeze({
   real: "Verify with a trusted copy of the institution's public keys, not the embedded keyset.",
   synthetic: "SYNTHETIC DEMONSTRATION DATA. Verify with a trusted copy of the institution's public keys, not the embedded keyset.",
 });
-/** Printed with every result by the command-line verifiers (docs/CRYPTOGRAPHY.md §6). */
-export const RESULT_LIMITS =
-  "A valid result means: these records were signed by the trusted key(s), have not been altered since, are internally consistent, " +
-  "and each recorded decision follows deterministically from its recorded inputs. It does not mean the underlying facts are true " +
-  "or that every event was recorded (docs/CRYPTOGRAPHY.md section 6).";
+/** Printed with every result by the command-line verifiers (docs/CRYPTOGRAPHY.md §6).
+ *  Defined in core/result-limits.js (a leaf module, so the claims view can
+ *  use it without an import cycle) and re-exported here for existing
+ *  consumers. */
+import { RESULT_LIMITS } from "./result-limits.js";
+export { RESULT_LIMITS };
 
 /** Thrown by parseEvidenceJson for input that is not strict JSON in the sense of docs/EVIDENCE_FORMAT.md §2. */
 export class EvidenceJsonError extends Error {}
@@ -550,7 +552,7 @@ export async function verifyPackage(pkg, options = {}) {
   // — a warned claim is NOT verified. Additive fields only: existing
   // consumers read .checks / .valid.
   const claimIds = (/** @type {(c: any) => boolean} */ predicate) => [...new Set(r.checks.filter(predicate).map((c) => c.id))];
-  return {
+  const result = {
     valid: errors.length === 0,
     failClosed: !!options.failClosed,
     trust: /** @type {any} */ (summary).trust ?? "none",
@@ -562,6 +564,11 @@ export async function verifyPackage(pkg, options = {}) {
     unverifiedClaims: claimIds((c) => !c.ok),
     warningClaims: claimIds((c) => c.severity === "warning"),
   };
+  // Milestone 1 (blueprint §13): the five-claim view over this finished
+  // result — additive output only, computed after fail-closed promotion so
+  // the claim statuses reflect the severities the caller asked for. The
+  // Python verifier attaches the identical block (verification_claims).
+  return { ...result, claims: verificationClaims(result) };
 }
 
 // ------------------------------------------------------------------------------------- RFC-071 selective disclosure
@@ -857,6 +864,25 @@ async function runReveal(reveal, options, r) {
  * @param {Record<string, any>} summary
  */
 async function run(pkg, options, r, summary) {
+  // Milestone 1: classified counters for the five-claim view
+  // (core/verification-claims.js). The "evaluations" and "receipts" checks
+  // aggregate two claim aspects each; these counters record the split so
+  // the view can report authorization vs policyReplay and authorization vs
+  // executionCorrespondence separately. Additive summary fields only; the
+  // Python verifier records the identical counters.
+  summary.claimsDetail = {
+    evaluations: 0,
+    evaluationFactErrors: 0,
+    replayMismatches: 0,
+    replayedEvaluations: 0,
+    replayEnabled: options.replay !== false,
+    executePermit: 0,
+    executeDeny: 0,
+    receiptAuthorizationErrors: 0,
+    receiptCorrespondenceErrors: 0,
+    receiptCount: 0,
+    approvalRecords: 0,
+  };
   // 1. Structure ------------------------------------------------------------------------------
   const isV2 = pkg.format === PACKAGE_FORMAT_V2;
   const allowedMembers = isV2 ? PACKAGE_MEMBERS_V2 : PACKAGE_MEMBERS;
@@ -884,6 +910,8 @@ async function run(pkg, options, r, summary) {
     return;
   }
   const presentCollections = [...ALL_COLLECTIONS, ...OPTIONAL_RECORD_COLLECTIONS.filter((c) => Array.isArray(records[c]))];
+  summary.claimsDetail.approvalRecords = records.approvals.length;
+  summary.claimsDetail.receiptCount = records.exportReceipts.length;
 
   // 2. Trust anchors ---------------------------------------------------------------------------
   let keyset = options.trustedKeys;
@@ -1283,8 +1311,15 @@ async function run(pkg, options, r, summary) {
   const evaluations = new Map();
   let refErrors = 0;
   let replayMatches = 0;
+  let replayMismatches = 0;
+  let executePermit = 0;
+  let executeDeny = 0;
   for (const env of records.evaluations) {
     const ev = env.payload;
+    if (ev.phase === "execute") {
+      if (ev.decision === "PERMIT") executePermit += 1;
+      else if (ev.decision === "DENY") executeDeny += 1;
+    }
     const evHash = envelopeHashes.get(`evaluations\u0000${ev.evaluationId}`);
     evaluations.set(ev.evaluationId, { ev, envelopeHash: evHash });
     const evEvent = evHash ? attestation(evHash, ["gate.evaluated"]) : null;
@@ -1361,43 +1396,67 @@ async function run(pkg, options, r, summary) {
     if (options.replay !== false) {
       const result = decide(snap, pv ? pv.definition : null);
       const same = result.decision === ev.decision && canonicalize(result.checks) === canonicalize(ev.checks) && canonicalize(result.reasons) === canonicalize(ev.reasons);
-      if (!same) bad(`replay produced ${result.decision} ${JSON.stringify(result.reasons)} but the record says ${ev.decision} ${JSON.stringify(ev.reasons)}`);
-      else replayMatches += 1;
+      if (!same) {
+        replayMismatches += 1;
+        bad(`replay produced ${result.decision} ${JSON.stringify(result.reasons)} but the record says ${ev.decision} ${JSON.stringify(ev.reasons)}`);
+      } else replayMatches += 1;
     }
   }
+  summary.claimsDetail.evaluations = records.evaluations.length;
+  summary.claimsDetail.replayMismatches = replayMismatches;
+  summary.claimsDetail.evaluationFactErrors = refErrors - replayMismatches;
+  summary.claimsDetail.replayedEvaluations = replayMatches + replayMismatches;
+  summary.claimsDetail.executePermit = executePermit;
+  summary.claimsDetail.executeDeny = executeDeny;
   if (refErrors === 0) r.pass("evaluations", `${records.evaluations.length} evaluation(s): references resolve, recorded facts agree with records${options.replay !== false ? `, ${replayMatches} replayed deterministically` : ""}`);
 
   // 11. Export receipts ---------------------------------------------------------------------------
   let rcpErrors = 0;
+  let receiptAuthorizationErrors = 0;
+  let receiptCorrespondenceErrors = 0;
   for (const env of records.exportReceipts) {
     const rc = env.payload;
     const bad = (/** @type {string} */ msg) => {
       r.error("receipts", `${rc.receiptId}: ${msg}`);
       rcpErrors += 1;
     };
+    // Milestone 1 claims split: errors about the authorizing evaluation
+    // itself are authorization-claim failures; errors about whether the
+    // recorded execution corresponds to that authorization (payload,
+    // revision, recipient, dispatch decision) are correspondence failures.
+    const badAuth = (/** @type {string} */ msg) => {
+      receiptAuthorizationErrors += 1;
+      bad(msg);
+    };
+    const badCorr = (/** @type {string} */ msg) => {
+      receiptCorrespondenceErrors += 1;
+      bad(msg);
+    };
     const auth = evaluations.get(rc.authorization.evaluationId);
-    if (!auth) bad("authorizing evaluation not in package");
+    if (!auth) badAuth("authorizing evaluation not in package");
     else {
-      if (auth.envelopeHash !== rc.authorization.envelopeHash) bad("authorizing evaluation hash mismatch");
-      if (auth.ev.decision !== "PERMIT" || auth.ev.phase !== "execute") bad("execution was not authorized by an execute-phase PERMIT");
-      if (auth.ev.actionId !== rc.actionId) bad("authorizing evaluation is for another action");
+      if (auth.envelopeHash !== rc.authorization.envelopeHash) badAuth("authorizing evaluation hash mismatch");
+      if (auth.ev.decision !== "PERMIT" || auth.ev.phase !== "execute") badAuth("execution was not authorized by an execute-phase PERMIT");
+      if (auth.ev.actionId !== rc.actionId) badAuth("authorizing evaluation is for another action");
       const a = auth.ev.inputSnapshot.action;
       if (a.payloadHash !== rc.payloadHash || a.revision !== rc.actionRevision || canonicalize(a.recipient) !== canonicalize(rc.recipient)) {
-        bad("released payload, revision or recipient differs from what was authorized");
+        badCorr("released payload, revision or recipient differs from what was authorized");
       }
     }
     const disp = evaluations.get(rc.dispatchAuthorization.evaluationId);
-    if (!disp) bad("dispatch-time evaluation not in package");
+    if (!disp) badCorr("dispatch-time evaluation not in package");
     else {
-      if (disp.envelopeHash !== rc.dispatchAuthorization.envelopeHash) bad("dispatch evaluation hash mismatch");
-      if (disp.ev.phase !== "dispatch" || disp.ev.decision !== rc.dispatchAuthorization.decision) bad("dispatch evaluation phase/decision mismatch");
-      if (rc.outcome === "DELIVERED" && disp.ev.decision !== "PERMIT") bad("DELIVERED without a dispatch-time PERMIT");
-      if (rc.outcome === "HALTED" && disp.ev.decision !== "DENY") bad("HALTED without a dispatch-time DENY");
+      if (disp.envelopeHash !== rc.dispatchAuthorization.envelopeHash) badCorr("dispatch evaluation hash mismatch");
+      if (disp.ev.phase !== "dispatch" || disp.ev.decision !== rc.dispatchAuthorization.decision) badCorr("dispatch evaluation phase/decision mismatch");
+      if (rc.outcome === "DELIVERED" && disp.ev.decision !== "PERMIT") badCorr("DELIVERED without a dispatch-time PERMIT");
+      if (rc.outcome === "HALTED" && disp.ev.decision !== "DENY") badCorr("HALTED without a dispatch-time DENY");
       // A halt after earlier unconfirmed tries must say so: the recipient may have the document.
       const haltCode = rc.outcomeDetail.attempts > 1 ? "DISPATCH_GATE_DENIED_AFTER_UNCONFIRMED_ATTEMPTS" : "DISPATCH_GATE_DENIED";
-      if (rc.outcome === "HALTED" && rc.outcomeDetail.code !== haltCode) bad(`HALTED after ${rc.outcomeDetail.attempts} attempt(s) must carry code ${haltCode}`);
+      if (rc.outcome === "HALTED" && rc.outcomeDetail.code !== haltCode) badCorr(`HALTED after ${rc.outcomeDetail.attempts} attempt(s) must carry code ${haltCode}`);
     }
   }
+  summary.claimsDetail.receiptAuthorizationErrors = receiptAuthorizationErrors;
+  summary.claimsDetail.receiptCorrespondenceErrors = receiptCorrespondenceErrors;
   if (rcpErrors === 0) r.pass("receipts", `${records.exportReceipts.length} receipt(s) consistent with their authorizations`);
 
   // 12. Replay verifications and ledger -----------------------------------------------------------
